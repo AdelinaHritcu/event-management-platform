@@ -1,0 +1,20 @@
+# Environment and secrets
+.env
+*.env
+
+# Python virtual environments
+.venv/
+venv/
+
+# PyCharm
+.idea/
+
+# Cache and OS files
+__pycache__/
+.DS_Store
+Thumbs.db
+*.pyc
+
+#
+certs/*.key
+certs/*.crt

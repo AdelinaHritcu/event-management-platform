@@ -1,0 +1,180 @@
+services:
+  mariadb:
+    image: mariadb:11
+    container_name: pos-mariadb
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD_FILE: /run/secrets/db_user_pass
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/db_root_pass
+
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_ADMIN_USER: ${DB_ADMIN_USER}
+    volumes:
+      - mariadb-data:/var/lib/mysql
+      - ./backend/mariadb-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - pos-network
+    secrets:
+      - db_root_pass
+      - db_user_pass
+      - db_admin_pass
+    healthcheck:
+      test: [ "CMD", "mariadb-admin", "ping", "-h", "127.0.0.1", "-u", "${DB_USER}", "--password=$$(cat /run/secrets/db_user_pass)" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  mongo:
+    user: "0:0"
+    image: mongo:8
+    container_name: pos-mongo
+    restart: unless-stopped
+    command: ["mongod", "--auth"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ADMIN_USER}
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/mongo_admin_pass
+
+      MONGO_DB_NAME: ${MONGO_DB_NAME}
+
+      MONGO_DB_OWNER_USER: ${MONGO_DB_OWNER_USER}
+      MONGO_DB_OWNER_PASS_FILE: /run/secrets/mongo_db_owner_pass
+
+      MONGO_APP_USER: ${MONGO_APP_USER}
+      MONGO_APP_PASS_FILE: /run/secrets/mongo_app_pass
+    volumes:
+      - mongo-data:/data/db
+      - ./backend/mongo-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - pos-network
+    secrets:
+      - mongo_admin_pass
+      - mongo_db_owner_pass
+      - mongo_app_pass
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet -u \"$${MONGO_INITDB_ROOT_USERNAME}\" -p \"$$(cat /run/secrets/mongo_admin_pass)\" --authenticationDatabase admin --eval \"db.adminCommand('ping')\""
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  events-manager-service:
+    user: "0:0"
+    build:
+      context: ./backend/events-manager-service
+      dockerfile: Dockerfile
+    container_name: pos-events-manager
+    restart: unless-stopped
+    environment:
+      DB_HOST: mariadb
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASS_FILE: /run/secrets/db_user_pass
+      IDM_GRPC_HOST: pos-idm-service
+      IDM_GRPC_PORT: 50051
+      IDM_TLS_ROOT_CERT: "/certs/idm.crt"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      idm-service:
+        condition: service_started
+    ports:
+      - "8000:8000"
+    networks:
+      - pos-network
+    secrets:
+      - db_user_pass
+    healthcheck:
+      test: [ "CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()\"" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    volumes:
+        - ./certs:/certs:ro
+
+  clients-service:
+    build:
+      context: ./backend/clients-service
+      dockerfile: Dockerfile
+    container_name: pos-clients
+    restart: unless-stopped
+    environment:
+      MONGO_HOST: mongo
+      MONGO_PORT: 27017
+      MONGO_DB_NAME: ${MONGO_DB_NAME}
+      MONGO_APP_USER: ${MONGO_APP_USER}
+      MONGO_APP_PASS_FILE: /run/secrets/mongo_app_pass
+      MONGO_CLIENTS_COLLECTION: ${MONGO_CLIENTS_COLLECTION}
+      IDM_GRPC_HOST: pos-idm-service
+      IDM_GRPC_PORT: 50051
+      IDM_TLS_ROOT_CERT: "/certs/idm.crt"
+
+      DATA_SERVICE_URL: http://pos-events-manager:8000
+    depends_on:
+      mongo:
+        condition: service_healthy
+      events-manager-service:
+        condition: service_healthy
+      idm-service:
+        condition: service_started
+    ports:
+      - "8001:8000"
+    networks:
+      - pos-network
+    secrets:
+      - mongo_app_pass
+    volumes:
+      - ./certs:/certs:ro
+
+  idm-service:
+    build:
+      context: ./backend/idm-service
+      dockerfile: Dockerfile
+    container_name: pos-idm-service
+    restart: unless-stopped
+    environment:
+      IDM_GRPC_PORT: "50051"
+      IDM_SQLITE_PATH: /data/idm.db
+      IDM_TOKEN_TTL_SECONDS: "3600"
+      IDM_JWT_SECRET: ${IDM_JWT_SECRET}
+      IDM_JWT_ISSUER: ${IDM_JWT_ISSUER}
+      IDM_JWT_TTL_SECONDS: "3600"
+      IDM_TLS_CERT: "/certs/idm.crt"
+      IDM_TLS_KEY: "/certs/idm.key"
+    volumes:
+      - idm-sqlite-data:/data
+      - ./certs:/certs:ro
+    networks:
+      - pos-network
+
+volumes:
+  mariadb-data:
+  mongo-data:
+  idm-sqlite-data:
+
+networks:
+  pos-network:
+    driver: bridge
+
+secrets:
+  db_root_pass:
+    file: /home/ade/pos-secrets/db_root_pass.txt
+  db_user_pass:
+    file: /home/ade/pos-secrets/db_user_pass.txt
+  db_admin_pass:
+    file: /home/ade/pos-secrets/db_admin_pass.txt
+  mongo_admin_pass:
+    file: /home/ade/pos-secrets/mongo_admin_pass.txt
+  mongo_db_owner_pass:
+    file: /home/ade/pos-secrets/mongo_db_owner_pass.txt
+  mongo_app_pass:
+    file: /home/ade/pos-secrets/mongo_app_pass.txt
